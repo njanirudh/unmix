@@ -1,0 +1,12 @@
+services:
+  stemsplit:
+    build: .
+    container_name: stemsplit
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      - ./data:/data
+    environment:
+      - RETENTION_DAYS=7
+      - MAX_DURATION_MIN=15
+    restart: unless-stopped

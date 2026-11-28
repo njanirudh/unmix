@@ -1,0 +1,96 @@
+import shutil
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import jobs
+from .separate import PRESETS, STEMS
+
+ALLOWED_EXT = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac"}
+STATIC = Path(__file__).parent / "static"
+
+
+@asynccontextmanager
+async def lifespan(_):
+    jobs.start()
+    yield
+
+
+app = FastAPI(title="StemSplit", lifespan=lifespan)
+
+
+@app.post("/api/jobs")
+async def create_job(
+    file: UploadFile | None = File(None),
+    url: str | None = Form(None),
+    preset: str = Form("fast"),
+):
+    if preset not in PRESETS:
+        raise HTTPException(400, f"preset must be one of {list(PRESETS)}")
+    if file and file.filename:
+        ext = Path(file.filename).suffix.lower()
+        if ext not in ALLOWED_EXT:
+            raise HTTPException(400, f"Unsupported file type '{ext}'. Use: {', '.join(sorted(ALLOWED_EXT))}")
+        dest = jobs.new_upload_path(file.filename)
+        with dest.open("wb") as f:
+            shutil.copyfileobj(file.file, f)
+        job = jobs.submit(Path(file.filename).stem, preset, "upload", input_path=dest)
+    elif url and url.strip():
+        url = url.strip()
+        if not url.startswith(("http://", "https://")):
+            raise HTTPException(400, "URL must start with http:// or https://")
+        job = jobs.submit(url, preset, "url", url=url)
+    else:
+        raise HTTPException(400, "Provide an audio file or a URL")
+    return {"job_id": job.id}
+
+
+@app.get("/api/jobs")
+def list_jobs():
+    return sorted((j.public() for j in jobs.jobs.values()), key=lambda j: -j["created"])[:50]
+
+
+def _job(job_id: str):
+    job = jobs.jobs.get(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    return job
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str):
+    return _job(job_id).public()
+
+
+@app.get("/api/jobs/{job_id}/stems/{name}.mp3")
+def get_stem(job_id: str, name: str):
+    job = _job(job_id)
+    if name not in STEMS or name not in job.stems:
+        raise HTTPException(404, "Stem not found")
+    return FileResponse(jobs.OUTPUTS / job.id / f"{name}.mp3", media_type="audio/mpeg",
+                        filename=f"{job.title} - {name}.mp3")
+
+
+@app.get("/api/jobs/{job_id}/zip")
+def get_zip(job_id: str):
+    job = _job(job_id)
+    path = jobs.OUTPUTS / job.id / "stems.zip"
+    if job.status != "done" or not path.exists():
+        raise HTTPException(404, "Not ready")
+    return FileResponse(path, media_type="application/zip", filename=f"{job.title} - stems.zip")
+
+
+@app.delete("/api/jobs/{job_id}")
+def delete_job(job_id: str):
+    job = _job(job_id)
+    if job.status not in ("done", "error"):
+        raise HTTPException(409, "Job still running")
+    shutil.rmtree(jobs.OUTPUTS / job.id, ignore_errors=True)
+    jobs.jobs.pop(job.id, None)
+    return {"ok": True}
+
+
+app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
