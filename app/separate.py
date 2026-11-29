@@ -1,4 +1,5 @@
 """Demucs htdemucs_6s wrapper: audio file -> 5 MP3 stems."""
+import json
 import os
 import subprocess
 import types
@@ -30,16 +31,37 @@ def load_model():
     return _model
 
 
-def decode(path: Path) -> torch.Tensor:
-    """Decode any audio file to float32 stereo 44.1k tensor [2, T] via ffmpeg."""
+def decode(path: Path, sr: int = SR, channels: int = 2) -> torch.Tensor:
+    """Decode any audio file to a float32 tensor [channels, T] via ffmpeg."""
     proc = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", str(path), "-f", "f32le", "-ac", "2", "-ar", str(SR), "-"],
+        ["ffmpeg", "-v", "error", "-i", str(path), "-f", "f32le", "-ac", str(channels), "-ar", str(sr), "-"],
         capture_output=True,
     )
     if proc.returncode != 0 or not proc.stdout:
         raise ValueError("Not a valid audio file (ffmpeg could not decode it)")
-    audio = np.frombuffer(proc.stdout, dtype=np.float32).reshape(-1, 2).T.copy()
+    audio = np.frombuffer(proc.stdout, dtype=np.float32).reshape(-1, channels).T.copy()
     return torch.from_numpy(audio)
+
+
+PEAK_BINS = 400
+
+
+def _rms_bins(wav: torch.Tensor, bins: int) -> torch.Tensor:
+    x = wav.float().pow(2).mean(0)
+    if x.shape[-1] < bins:
+        x = torch.nn.functional.pad(x, (0, bins - x.shape[-1]))
+    per = x.shape[-1] // bins
+    return x[: per * bins].reshape(bins, per).mean(1).sqrt()
+
+
+def write_peaks(stems: dict[str, torch.Tensor], out: Path):
+    """Waveform overview for the UI: RMS per bin, scaled so the loudest stem peaks at 1."""
+    rms = {n: _rms_bins(w, PEAK_BINS) for n, w in stems.items()}
+    top = max((float(v.max()) for v in rms.values()), default=0.0) or 1.0
+    data = {"bins": PEAK_BINS, "stems": {n: [round(float(x) / top, 3) for x in v] for n, v in rms.items()}}
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data))
+    tmp.replace(out)
 
 
 def encode_mp3(wav: torch.Tensor, out: Path):
@@ -95,6 +117,7 @@ def separate(src: Path, out_dir: Path, preset: str = "fast", progress_cb=lambda 
     named["other"] = named["other"] + named.pop("piano")
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    write_peaks({n: named[n] for n in STEMS}, out_dir / "peaks.json")
     with ThreadPoolExecutor(len(STEMS)) as ex:
         list(ex.map(lambda n: encode_mp3(named[n], out_dir / f"{n}.mp3"), STEMS))
     return STEMS

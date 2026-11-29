@@ -6,7 +6,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import jobs
+from . import jobs, youtube
 from .separate import PRESETS, STEMS
 
 ALLOWED_EXT = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac"}
@@ -20,6 +20,18 @@ async def lifespan(_):
 
 
 app = FastAPI(title="StemSplit", lifespan=lifespan)
+
+
+@app.get("/api/info")
+def info():
+    return {
+        "model": "htdemucs_6s",
+        "device": "cpu",
+        "retention_days": jobs.RETENTION_DAYS,
+        "max_duration_min": youtube.MAX_DURATION // 60,
+        "formats": sorted(ALLOWED_EXT),
+        "passes": {name: p["shifts"] for name, p in PRESETS.items()},
+    }
 
 
 @app.post("/api/jobs")
@@ -81,6 +93,23 @@ def get_zip(job_id: str):
     if job.status != "done" or not path.exists():
         raise HTTPException(404, "Not ready")
     return FileResponse(path, media_type="application/zip", filename=f"{job.title} - stems.zip")
+
+
+@app.get("/api/jobs/{job_id}/peaks")
+def get_peaks(job_id: str):
+    job = _job(job_id)
+    if job.status != "done":
+        raise HTTPException(404, "Not ready")
+    return jobs.peaks(job)
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str):
+    job = _job(job_id)
+    if job.status not in jobs.RUNNING:
+        raise HTTPException(409, "Job already finished")
+    jobs.cancel(job)
+    return {"ok": True}
 
 
 @app.delete("/api/jobs/{job_id}")

@@ -5,7 +5,10 @@ It uses Demucs v4 `htdemucs_6s` on the CPU, with piano folded into "other".
 
 ## Run
 ```bash
-docker compose up -d --build
+./run.sh          # build if needed, start, wait until it responds
+./run.sh status   # is it up, and are jobs running?
+./run.sh logs     # follow the logs
+./run.sh stop
 ```
 Open http://localhost:8001. Drag in an audio file or paste a YouTube link.
 
@@ -23,5 +26,4 @@ curl -OJ localhost:8001/api/jobs/<id>/zip
 ```
 
 ## YouTube stops working?
-YouTube changes often. Rebuild to pick up the latest yt-dlp:
-`docker compose build --no-cache && docker compose up -d`
+YouTube changes often. Rebuild to pick up the latest yt-dlp: `./run.sh update`
