@@ -22,6 +22,32 @@ Demucs' piano stem is folded into "other". Inputs are audio files or YouTube lin
   <img src="docs/screenshots/phone.png" alt="The same player at phone width" width="28%">
 </p>
 
+## Chords
+
+Every finished job has a **Chords** tab next to the mixer. It shares the same Play button and seek bar, so you can switch tabs while the song plays.
+
+- **Key and scale**, e.g. "E minor · Aeolian", with the scale notes (the current chord's notes light up), the pentatonic to solo over, and the tempo.
+- **Now / Next**: the chord playing now, with a beat countdown to the next three.
+- **Timeline**: bars and beats scroll under a fixed playhead. Chords are coloured by what they do in the key (home, away, tension, outside the key) and faded when the detector is less sure. Drag to scrub, click to jump, ctrl+scroll or pinch to zoom (4, 8 or 16 bars). The strip underneath shows the whole song.
+- **Correct it**: double-click a chord, press **T** at the playhead, or use **Fix**. A corrected chord is pinned, and the rest of the song is re-read around it. Passages that sound the same take the same chord, and the correction also teaches it how that chord type sounds in this mix, so one Em helps every minor chord. A wrong correction spreads the same way, so remove it if things get worse.
+
+It works from the separated stems with plain signal processing (librosa): the guitar gives the chord (the "other" stem takes over where the guitar rests), the bass helps pick the root, and the drums give the beat. It knows major, minor, power (5), maj7, m7, 7, sus2 and sus4 chords. Expect it to struggle with heavy distortion, power chords (there is no third to tell major from minor), and bleed from other instruments. 7th and sus chords are the least reliable. A downtuned guitar shows concert pitch (Eb instead of E).
+
+The analysis runs after the stems are encoded, in a few seconds. Jobs from before this feature get it the first time their Chords tab opens.
+
+### Chord benchmark
+
+`bench/` renders synthetic songs with known chords as five stems and scores the analysis against them. Each scenario tests one weakness: clean, distorted chugs, bleed, Eb tuning, fast changes, a quiet-guitar section, verse/chorus form, and 7th/sus chords with inversions.
+
+```bash
+pip install librosa==0.10.2.post1 "numpy<2"          # or run inside the container with bench/ mounted
+python -m bench.run                  # table of exact / root / majmin / segmentation / key / hint gain
+python -m bench.run --save           # store as bench/baseline.json; later runs show the difference
+python -m bench.sweep --cached TEMP=0.06,0.08 P_CHANGE=0.05,0.1   # grid-search settings in app/chords.py
+```
+
+Current baseline: 94.5% exact, 97.4% root on average. The synthetic songs are cleaner than real recordings, so keep settings that win here only if a real song doesn't get worse (for example, more flickering chords).
+
 ## Run
 
 Needs Docker with Compose. The first build downloads PyTorch and the model weights (the image is about 1.7 GB); after that it works offline for uploaded files.
@@ -76,11 +102,16 @@ curl -F url=https://youtu.be/... localhost:8001/api/jobs
 curl localhost:8001/api/jobs/<id>                                # status, progress, stem URLs
 curl -OJ localhost:8001/api/jobs/<id>/zip                        # all stems
 curl -OJ localhost:8001/api/jobs/<id>/stems/guitar.mp3           # one stem
+curl localhost:8001/api/jobs/<id>/chords                         # key, scale, beats, bars, chord segments
+curl -X PUT -H 'content-type: application/json' \
+  -d '[{"t": 12.0, "chord": "Em"}]' localhost:8001/api/jobs/<id>/chords/hints   # pin known chords, get the new result
 curl -X POST localhost:8001/api/jobs/<id>/cancel
 curl -X DELETE localhost:8001/api/jobs/<id>                      # remove a finished job
 ```
 
 Accepted uploads: mp3, wav, flac, m4a, ogg, opus, aac. `preset` is `fast` (default) or `quality`.
+
+A chord hint is `{"t": seconds, "chord": "Em"}`, plus an optional `"end"` to pin a whole stretch. Chords can be written `Em`, `E:min`, `F#m7`, `Bbmaj7`, `A5`, `Dsus4` or `N` (no chord). PUT replaces the whole list, so send `[]` to clear it.
 
 ## Project layout
 
@@ -88,6 +119,8 @@ Accepted uploads: mp3, wav, flac, m4a, ogg, opus, aac. `preset` is `fast` (defau
 app/main.py           HTTP API and static files (FastAPI)
 app/jobs.py           job queue, single worker thread, cancel, cleanup
 app/separate.py       decode, Demucs separation, MP3 encoding, waveform data
+app/chords.py         beat tracking, chroma, key, chord decoding with hints
+bench/                synthetic chord benchmark and settings sweep
 app/youtube.py        YouTube download via yt-dlp
 app/static/index.html the whole UI (plain HTML, CSS and JS)
 run.sh                start / stop / update helper

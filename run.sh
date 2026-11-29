@@ -18,7 +18,7 @@ docker compose version >/dev/null 2>&1 || die "docker compose is not available"
 running_jobs() {
   local body
   body=$(curl -sf "$URL/api/jobs" 2>/dev/null) || { echo 0; return; }
-  { grep -oE '"status":"(queued|downloading|separating|encoding)"' <<<"$body" || true; } | wc -l | tr -d ' '
+  { grep -oE '"status":"(queued|downloading|separating|encoding|chords)"' <<<"$body" || true; } | wc -l | tr -d ' '
 }
 
 # Stopping or rebuilding drops queued and running jobs, so check first.

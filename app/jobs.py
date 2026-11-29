@@ -13,13 +13,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
-from . import separate, youtube
+from . import chords, separate, youtube
 
 DATA = Path(os.getenv("DATA_DIR", "/data"))
 UPLOADS = DATA / "uploads"
 OUTPUTS = DATA / "outputs"
 RETENTION_DAYS = float(os.getenv("RETENTION_DAYS", "7"))
-RUNNING = ("queued", "downloading", "separating", "encoding")
+RUNNING = ("queued", "downloading", "separating", "encoding", "chords")
 
 
 @dataclass
@@ -30,7 +30,7 @@ class Job:
     source: str  # "upload" | "url"
     url: str | None = None
     input_path: str | None = None
-    status: str = "queued"  # queued|downloading|separating|encoding|done|error
+    status: str = "queued"  # queued|downloading|separating|encoding|chords|done|error
     progress: float = 0.0
     error: str | None = None
     stems: list[str] = field(default_factory=list)
@@ -47,6 +47,7 @@ class Job:
         d["stem_urls"] = {s: f"/api/jobs/{self.id}/stems/{s}.mp3" for s in self.stems}
         d["zip_url"] = f"/api/jobs/{self.id}/zip" if done else None
         d["peaks_url"] = f"/api/jobs/{self.id}/peaks" if done else None
+        d["chords_url"] = f"/api/jobs/{self.id}/chords" if done else None
         return d
 
 
@@ -146,6 +147,15 @@ def _run(job: Job):
             safe = "".join(c for c in job.title if c.isalnum() or c in " -_").strip() or "stems"
             for s in job.stems:
                 z.write(out_dir / f"{s}.mp3", f"{safe}/{s}.mp3")
+        # Chord features now, so the Chords tab opens instantly. Never fails the job:
+        # the tab retries lazily on first open.
+        _check(job)
+        job.status, job.progress = "chords", 97.0
+        try:
+            chords.features(out_dir)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        _check(job)
         job.status, job.progress = "done", 100.0
     except Exception as e:  # noqa: BLE001
         if job.id in _cancel:

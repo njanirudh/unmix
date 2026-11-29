@@ -2,11 +2,11 @@ import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import jobs, youtube
+from . import chords, jobs, youtube
 from .separate import PRESETS, STEMS
 
 ALLOWED_EXT = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac"}
@@ -101,6 +101,35 @@ def get_peaks(job_id: str):
     if job.status != "done":
         raise HTTPException(404, "Not ready")
     return jobs.peaks(job)
+
+
+def _chords_dir(job_id: str) -> Path:
+    job = _job(job_id)
+    if job.status != "done":
+        raise HTTPException(404, "Not ready")
+    d = jobs.OUTPUTS / job.id
+    if not all((d / f"{s}.mp3").exists() for s in ("guitar", "bass", "drums")):
+        raise HTTPException(404, "This job has no guitar, bass and drums stems")
+    return d
+
+
+@app.get("/api/jobs/{job_id}/chords")
+def get_chords(job_id: str):
+    """Key, scale and chord timeline. Jobs made before this feature get their features computed now (~10 s)."""
+    return chords.analyse(_chords_dir(job_id))
+
+
+@app.put("/api/jobs/{job_id}/chords/hints")
+def put_hints(job_id: str, hints: list[dict] = Body(...)):
+    """Replace the known chords: [{"t": seconds, "chord": "Em", "end": optional seconds}]."""
+    d = _chords_dir(job_id)
+    if len(hints) > 500:
+        raise HTTPException(400, "Too many hints")
+    try:
+        chords.save_hints(d, hints)
+    except (KeyError, TypeError, ValueError) as e:
+        raise HTTPException(400, f"Bad hint: {e}") from None
+    return chords.analyse(d)
 
 
 @app.post("/api/jobs/{job_id}/cancel")
